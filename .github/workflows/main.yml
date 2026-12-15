@@ -1,0 +1,876 @@
+name: Build mod
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Create mod files
+        run: |
+          mkdir -p src/main/java/com/example/playeresp src/main/resources src/main/resources/META-INF src/main/resources/assets/playeresp/lang
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  gradlePluginPortal()
+                  maven {
+                      name = 'MinecraftForge'
+                      url = 'https://maven.minecraftforge.net/'
+                  }
+              }
+          }
+          rootProject.name = 'playeresp'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx3G
+          minecraft_version=1.20.1
+          minecraft_version_range=[1.20.1,1.21)
+          forge_version=47.3.0
+          forge_version_range=[47,)
+          loader_version_range=[47,)
+          mapping_channel=official
+          mapping_version=1.20.1
+          mod_id=playeresp
+          mod_name=Player ESP
+          mod_license=MIT
+          mod_version=1.1.0
+          mod_group_id=com.example.playeresp
+          mod_authors=Player ESP
+          mod_description=Highlights players and shulker boxes through walls. Client-side only. J - color menu, R - toggle, /esp - toggle.
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'net.minecraftforge.gradle' version '[6.0,6.2)'
+          }
+
+          version = mod_version
+          group = mod_group_id
+
+          base {
+              archivesName = mod_id
+          }
+
+          minecraft {
+              mappings channel: mapping_channel, version: mapping_version
+          }
+
+          dependencies {
+              minecraft "net.minecraftforge:forge:${minecraft_version}-${forge_version}"
+          }
+
+          tasks.named('processResources', ProcessResources).configure {
+              def replaceProperties = [
+                      minecraft_version      : minecraft_version,
+                      minecraft_version_range: minecraft_version_range,
+                      forge_version          : forge_version,
+                      forge_version_range    : forge_version_range,
+                      loader_version_range   : loader_version_range,
+                      mod_id                 : mod_id,
+                      mod_name               : mod_name,
+                      mod_license            : mod_license,
+                      mod_version            : mod_version,
+                      mod_authors            : mod_authors,
+                      mod_description        : mod_description,
+              ]
+              inputs.properties replaceProperties
+              filesMatching(['META-INF/mods.toml', 'pack.mcmeta']) {
+                  expand replaceProperties + [project: project]
+              }
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
+          }
+
+          tasks.named('jar', Jar).configure {
+              finalizedBy 'reobfJar'
+          }
+          EOF
+
+          cat > src/main/resources/META-INF/mods.toml <<'EOF'
+          modLoader="javafml"
+          loaderVersion="${loader_version_range}"
+          license="${mod_license}"
+
+          [[mods]]
+          modId="${mod_id}"
+          version="${mod_version}"
+          displayName="${mod_name}"
+          authors="${mod_authors}"
+          description='''${mod_description}'''
+          # Клиентский мод: можно заходить на серверы, где его нет
+          displayTest="IGNORE_SERVER_VERSION"
+
+          [[dependencies.${mod_id}]]
+              modId="forge"
+              mandatory=true
+              versionRange="${forge_version_range}"
+              ordering="NONE"
+              side="CLIENT"
+
+          [[dependencies.${mod_id}]]
+              modId="minecraft"
+              mandatory=true
+              versionRange="${minecraft_version_range}"
+              ordering="NONE"
+              side="CLIENT"
+          EOF
+
+          cat > src/main/resources/pack.mcmeta <<'EOF'
+          {
+            "pack": {
+              "description": "Player ESP resources",
+              "pack_format": 15
+            }
+          }
+          EOF
+
+          cat > src/main/resources/assets/playeresp/lang/en_us.json <<'EOF'
+          {
+            "key.categories.playeresp": "Player ESP",
+            "key.playeresp.toggle": "Toggle Player ESP",
+            "key.playeresp.menu": "Open ESP color menu",
+            "message.playeresp.on": "Player ESP: ON",
+            "message.playeresp.off": "Player ESP: OFF"
+          }
+          EOF
+
+          cat > src/main/resources/assets/playeresp/lang/ru_ru.json <<'EOF'
+          {
+            "key.categories.playeresp": "Player ESP",
+            "key.playeresp.toggle": "Вкл/выкл Player ESP",
+            "key.playeresp.menu": "Меню цветов ESP",
+            "message.playeresp.on": "Player ESP: ВКЛ",
+            "message.playeresp.off": "Player ESP: ВЫКЛ"
+          }
+          EOF
+
+          cat > src/main/java/com/example/playeresp/PlayerEspMod.java <<'EOF'
+          package com.example.playeresp;
+
+          import net.minecraftforge.fml.common.Mod;
+
+          @Mod(PlayerEspMod.MOD_ID)
+          public class PlayerEspMod {
+              public static final String MOD_ID = "playeresp";
+
+              public PlayerEspMod() {
+                  EspConfig.load();
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/playeresp/ClientModBusEvents.java <<'EOF'
+          package com.example.playeresp;
+
+          import net.minecraftforge.api.distmarker.Dist;
+          import net.minecraftforge.client.event.RegisterKeyMappingsEvent;
+          import net.minecraftforge.eventbus.api.SubscribeEvent;
+          import net.minecraftforge.fml.common.Mod;
+
+          @Mod.EventBusSubscriber(modid = PlayerEspMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.MOD, value = Dist.CLIENT)
+          public final class ClientModBusEvents {
+
+              private ClientModBusEvents() {
+              }
+
+              @SubscribeEvent
+              public static void onRegisterKeys(RegisterKeyMappingsEvent event) {
+                  event.register(EspClient.TOGGLE_KEY);
+                  event.register(EspClient.MENU_KEY);
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/playeresp/EspConfig.java <<'EOF'
+          package com.example.playeresp;
+
+          import net.minecraftforge.fml.loading.FMLPaths;
+
+          import java.io.IOException;
+          import java.io.Reader;
+          import java.io.Writer;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.util.LinkedHashMap;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Properties;
+
+          /**
+           * Настройки мода. Хранятся в config/playeresp.properties.
+           * Цвета - в формате RGB (0xRRGGBB).
+           */
+          public final class EspConfig {
+
+              public static boolean playersEnabled = true;
+              public static boolean shulkersEnabled = true;
+              public static int playerColor = 0xFF3333;
+              public static int shulkerColor = 0xCC33FF;
+
+              // ник (маленькими буквами) -> цвет
+              public static final Map<String, Integer> nickColors = new LinkedHashMap<>();
+
+              private EspConfig() {
+              }
+
+              private static Path file() {
+                  return FMLPaths.CONFIGDIR.get().resolve("playeresp.properties");
+              }
+
+              public static int colorForPlayer(String name) {
+                  Integer custom = nickColors.get(name.toLowerCase(Locale.ROOT));
+                  return custom != null ? custom : playerColor;
+              }
+
+              public static void load() {
+                  Path path = file();
+                  if (!Files.exists(path)) {
+                      return;
+                  }
+                  Properties props = new Properties();
+                  try (Reader reader = Files.newBufferedReader(path)) {
+                      props.load(reader);
+                  } catch (IOException e) {
+                      return;
+                  }
+                  playersEnabled = !"false".equals(props.getProperty("players"));
+                  shulkersEnabled = !"false".equals(props.getProperty("shulkers"));
+                  playerColor = parse(props.getProperty("playerColor"), playerColor);
+                  shulkerColor = parse(props.getProperty("shulkerColor"), shulkerColor);
+                  nickColors.clear();
+                  for (String key : props.stringPropertyNames()) {
+                      if (key.startsWith("nick.")) {
+                          String nick = key.substring(5).toLowerCase(Locale.ROOT);
+                          nickColors.put(nick, parse(props.getProperty(key), playerColor));
+                      }
+                  }
+              }
+
+              public static void save() {
+                  Properties props = new Properties();
+                  props.setProperty("players", String.valueOf(playersEnabled));
+                  props.setProperty("shulkers", String.valueOf(shulkersEnabled));
+                  props.setProperty("playerColor", hex(playerColor));
+                  props.setProperty("shulkerColor", hex(shulkerColor));
+                  for (Map.Entry<String, Integer> entry : nickColors.entrySet()) {
+                      props.setProperty("nick." + entry.getKey(), hex(entry.getValue()));
+                  }
+                  try (Writer writer = Files.newBufferedWriter(file())) {
+                      props.store(writer, "Player ESP settings");
+                  } catch (IOException ignored) {
+                      // не получилось сохранить - не страшно, настройки останутся до выхода из игры
+                  }
+              }
+
+              private static String hex(int rgb) {
+                  return String.format("%06x", rgb & 0xFFFFFF);
+              }
+
+              private static int parse(String text, int fallback) {
+                  if (text == null) {
+                      return fallback;
+                  }
+                  try {
+                      return Integer.parseInt(text.trim(), 16) & 0xFFFFFF;
+                  } catch (NumberFormatException e) {
+                      return fallback;
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/playeresp/EspScreen.java <<'EOF'
+          package com.example.playeresp;
+
+          import net.minecraft.client.gui.GuiGraphics;
+          import net.minecraft.client.gui.components.AbstractSliderButton;
+          import net.minecraft.client.gui.components.Button;
+          import net.minecraft.client.gui.components.EditBox;
+          import net.minecraft.client.gui.screens.Screen;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.util.Mth;
+
+          import java.util.Locale;
+          import java.util.Map;
+
+          /**
+           * Меню настроек (клавиша J): включение игроков/шалкеров и выбор цветов.
+           */
+          public class EspScreen extends Screen {
+
+              private static final int MODE_PLAYERS = 0;
+              private static final int MODE_SHULKERS = 1;
+              private static final int MODE_NICK = 2;
+
+              private int mode = MODE_PLAYERS;
+
+              // цвет, который сейчас настроен ползунками
+              private int cr;
+              private int cg;
+              private int cb;
+
+              private String nickText = "";
+              private String status = "";
+
+              private Button playersBtn;
+              private Button shulkersBtn;
+              private Button modeBtn;
+              private Button removeBtn;
+              private EditBox nickBox;
+              private ColorSlider sliderR;
+              private ColorSlider sliderG;
+              private ColorSlider sliderB;
+
+              public EspScreen() {
+                  super(Component.literal("Player ESP"));
+                  setWorkingColor(EspConfig.playerColor);
+              }
+
+              private void setWorkingColor(int rgb) {
+                  cr = (rgb >> 16) & 0xFF;
+                  cg = (rgb >> 8) & 0xFF;
+                  cb = rgb & 0xFF;
+                  if (sliderR != null) {
+                      sliderR.set(cr);
+                      sliderG.set(cg);
+                      sliderB.set(cb);
+                  }
+              }
+
+              private int workingRgb() {
+                  return (cr << 16) | (cg << 8) | cb;
+              }
+
+              @Override
+              protected void init() {
+                  int cx = this.width / 2;
+                  int top = 24;
+                  int left = cx - 155;
+                  int right = cx + 5;
+
+                  playersBtn = this.addRenderableWidget(Button.builder(Component.empty(), btn -> {
+                      EspConfig.playersEnabled = !EspConfig.playersEnabled;
+                      EspConfig.save();
+                      refreshLabels();
+                  }).bounds(left, top, 150, 20).build());
+
+                  shulkersBtn = this.addRenderableWidget(Button.builder(Component.empty(), btn -> {
+                      EspConfig.shulkersEnabled = !EspConfig.shulkersEnabled;
+                      EspConfig.save();
+                      refreshLabels();
+                  }).bounds(left, top + 24, 150, 20).build());
+
+                  modeBtn = this.addRenderableWidget(Button.builder(Component.empty(), btn -> {
+                      mode = (mode + 1) % 3;
+                      status = "";
+                      loadColorForMode();
+                      refreshLabels();
+                  }).bounds(left, top + 54, 150, 20).build());
+
+                  nickBox = new EditBox(this.font, left, top + 92, 150, 20, Component.literal("Ник"));
+                  nickBox.setMaxLength(16);
+                  nickBox.setValue(nickText);
+                  nickBox.setResponder(text -> {
+                      nickText = text;
+                      if (mode == MODE_NICK) {
+                          Integer saved = EspConfig.nickColors.get(text.trim().toLowerCase(Locale.ROOT));
+                          if (saved != null) {
+                              setWorkingColor(saved);
+                          }
+                      }
+                  });
+                  this.addRenderableWidget(nickBox);
+
+                  Runnable sync = () -> {
+                      cr = sliderR.get();
+                      cg = sliderG.get();
+                      cb = sliderB.get();
+                  };
+                  sliderR = this.addRenderableWidget(new ColorSlider(right, top, 150, "R", cr, sync));
+                  sliderG = this.addRenderableWidget(new ColorSlider(right, top + 24, 150, "G", cg, sync));
+                  sliderB = this.addRenderableWidget(new ColorSlider(right, top + 48, 150, "B", cb, sync));
+
+                  this.addRenderableWidget(Button.builder(Component.literal("Применить цвет"), btn -> applyColor())
+                          .bounds(right, top + 104, 150, 20).build());
+
+                  removeBtn = this.addRenderableWidget(Button.builder(Component.literal("Удалить цвет ника"), btn -> removeNickColor())
+                          .bounds(left, top + 116, 150, 20).build());
+
+                  this.addRenderableWidget(Button.builder(Component.literal("Готово"), btn -> this.onClose())
+                          .bounds(right, top + 128, 150, 20).build());
+
+                  refreshLabels();
+              }
+
+              private void refreshLabels() {
+                  playersBtn.setMessage(Component.literal("Игроки: " + (EspConfig.playersEnabled ? "ВКЛ" : "ВЫКЛ")));
+                  shulkersBtn.setMessage(Component.literal("Шалкеры: " + (EspConfig.shulkersEnabled ? "ВКЛ" : "ВЫКЛ")));
+                  String what;
+                  if (mode == MODE_PLAYERS) {
+                      what = "все игроки";
+                  } else if (mode == MODE_SHULKERS) {
+                      what = "шалкеры";
+                  } else {
+                      what = "ник игрока";
+                  }
+                  modeBtn.setMessage(Component.literal("Цвет: " + what));
+                  nickBox.visible = mode == MODE_NICK;
+                  removeBtn.visible = mode == MODE_NICK;
+              }
+
+              private void loadColorForMode() {
+                  if (mode == MODE_PLAYERS) {
+                      setWorkingColor(EspConfig.playerColor);
+                  } else if (mode == MODE_SHULKERS) {
+                      setWorkingColor(EspConfig.shulkerColor);
+                  } else {
+                      Integer saved = EspConfig.nickColors.get(nickBox.getValue().trim().toLowerCase(Locale.ROOT));
+                      setWorkingColor(saved != null ? saved : EspConfig.playerColor);
+                  }
+              }
+
+              private void applyColor() {
+                  int rgb = workingRgb();
+                  if (mode == MODE_PLAYERS) {
+                      EspConfig.playerColor = rgb;
+                  } else if (mode == MODE_SHULKERS) {
+                      EspConfig.shulkerColor = rgb;
+                  } else {
+                      String nick = nickBox.getValue().trim().toLowerCase(Locale.ROOT);
+                      if (nick.isEmpty()) {
+                          status = "Сначала введите ник";
+                          return;
+                      }
+                      EspConfig.nickColors.put(nick, rgb);
+                  }
+                  EspConfig.save();
+                  status = "Сохранено";
+              }
+
+              private void removeNickColor() {
+                  String nick = nickBox.getValue().trim().toLowerCase(Locale.ROOT);
+                  if (EspConfig.nickColors.remove(nick) != null) {
+                      EspConfig.save();
+                      status = "Цвет ника удалён";
+                  } else {
+                      status = "Для этого ника цвет не задан";
+                  }
+              }
+
+              @Override
+              public boolean isPauseScreen() {
+                  return false;
+              }
+
+              @Override
+              public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+                  this.renderBackground(graphics);
+
+                  int cx = this.width / 2;
+                  int top = 24;
+                  int left = cx - 155;
+                  int right = cx + 5;
+
+                  graphics.drawCenteredString(this.font, this.title, cx, 8, 0xFFFFFF);
+
+                  if (mode == MODE_NICK) {
+                      graphics.drawString(this.font, "Ник игрока:", left, top + 80, 0xAAAAAA);
+                  }
+
+                  // предпросмотр цвета
+                  graphics.fill(right - 1, top + 73, right + 151, top + 95, 0xFFFFFFFF);
+                  graphics.fill(right, top + 74, right + 150, top + 94, 0xFF000000 | workingRgb());
+
+                  if (!status.isEmpty()) {
+                      graphics.drawString(this.font, status, left, top + 142, 0x55FF55);
+                  }
+
+                  // список сохранённых цветов по нику
+                  if (!EspConfig.nickColors.isEmpty()) {
+                      int y = top + 156;
+                      graphics.drawString(this.font, "Цвета по нику:", left, y, 0xAAAAAA);
+                      y += 12;
+                      int shown = 0;
+                      for (Map.Entry<String, Integer> entry : EspConfig.nickColors.entrySet()) {
+                          if (shown >= 6) {
+                              break;
+                          }
+                          graphics.fill(left, y, left + 8, y + 8, 0xFF000000 | entry.getValue());
+                          graphics.drawString(this.font, entry.getKey(), left + 12, y, 0xFFFFFF);
+                                    cat > src/main/java/com/example/playeresp/EspClient.java <<'EOF'
+          package com.example.playeresp;
+
+          import com.mojang.blaze3d.platform.InputConstants;
+          import com.mojang.blaze3d.systems.RenderSystem;
+          import com.mojang.blaze3d.vertex.BufferBuilder;
+          import com.mojang.blaze3d.vertex.DefaultVertexFormat;
+          import com.mojang.blaze3d.vertex.Tesselator;
+          import com.mojang.blaze3d.vertex.VertexFormat;
+          import net.minecraft.client.KeyMapping;
+          import net.minecraft.client.Minecraft;
+          import net.minecraft.client.multiplayer.ClientLevel;
+          import net.minecraft.client.player.AbstractClientPlayer;
+          import net.minecraft.client.renderer.GameRenderer;
+          import net.minecraft.commands.Commands;
+          import net.minecraft.core.BlockPos;
+          import net.minecraft.network.chat.Component;
+          import net.minecraft.util.Mth;
+          import net.minecraft.world.entity.LivingEntity;
+          import net.minecraft.world.level.block.entity.BlockEntity;
+          import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+          import net.minecraft.world.level.chunk.ChunkAccess;
+          import net.minecraft.world.level.chunk.ChunkStatus;
+          import net.minecraft.world.level.chunk.LevelChunk;
+          import net.minecraft.world.phys.Vec3;
+          import net.minecraftforge.api.distmarker.Dist;
+          import net.minecraftforge.client.event.RegisterClientCommandsEvent;
+          import net.minecraftforge.client.event.RenderLevelStageEvent;
+          import net.minecraftforge.event.TickEvent;
+          import net.minecraftforge.eventbus.api.SubscribeEvent;
+          import net.minecraftforge.fml.common.Mod;
+          import net.minecraftforge.fml.util.ObfuscationReflectionHelper;
+          import org.joml.Matrix4f;
+          import org.lwjgl.glfw.GLFW;
+
+          import java.lang.reflect.Field;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          @Mod.EventBusSubscriber(modid = PlayerEspMod.MOD_ID, bus = Mod.EventBusSubscriber.Bus.FORGE, value = Dist.CLIENT)
+          public final class EspClient {
+
+              public static final KeyMapping TOGGLE_KEY = new KeyMapping(
+                      "key.playeresp.toggle",
+                      InputConstants.Type.KEYSYM,
+                      GLFW.GLFW_KEY_R,
+                      "key.categories.playeresp");
+
+              public static final KeyMapping MENU_KEY = new KeyMapping(
+                      "key.playeresp.menu",
+                      InputConstants.Type.KEYSYM,
+                      GLFW.GLFW_KEY_J,
+                      "key.categories.playeresp");
+
+              private static final float FILL_ALPHA = 0.25F;
+
+              // Если отрисованная позиция игрока дальше этого (в квадрате) от позиции,
+              // которую прислал сервер, считаем, что клиент перестал его обновлять.
+              private static final double STALE_DISTANCE_SQR = 2.25D;
+
+              private static boolean enabled = true;
+              private static boolean openMenuRequested = false;
+
+              private static List<BlockPos> shulkers = new ArrayList<>();
+              private static int scanCooldown = 0;
+
+              private static Field lerpStepsField;
+              private static Field lerpXField;
+              private static Field lerpYField;
+              private static Field lerpZField;
+              private static boolean reflectionReady = false;
+              private static boolean reflectionBroken = false;
+
+              private record Box(float x0, float y0, float z0, float x1, float y1, float z1, int rgb) {
+              }
+
+              private EspClient() {
+              }
+
+              private static void toggle() {
+                  enabled = !enabled;
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.player != null) {
+                      mc.player.displayClientMessage(
+                              Component.translatable(enabled ? "message.playeresp.on" : "message.playeresp.off"), true);
+                  }
+              }
+
+              @SubscribeEvent
+              public static void onClientTick(TickEvent.ClientTickEvent event) {
+                  if (event.phase != TickEvent.Phase.END) {
+                      return;
+                  }
+                  Minecraft mc = Minecraft.getInstance();
+
+                  while (TOGGLE_KEY.consumeClick()) {
+                      toggle();
+                  }
+                  while (MENU_KEY.consumeClick()) {
+                      if (mc.screen == null && mc.player != null) {
+                          mc.setScreen(new EspScreen());
+                      }
+                  }
+                  // команда /esp menu: открываем меню уже после закрытия чата
+                  if (openMenuRequested && mc.screen == null && mc.player != null) {
+                      openMenuRequested = false;
+                      mc.setScreen(new EspScreen());
+                  }
+
+                  if (mc.level == null || mc.player == null) {
+                      if (!shulkers.isEmpty()) {
+                          shulkers = new ArrayList<>();
+                      }
+                      return;
+                  }
+
+                  if (enabled && EspConfig.shulkersEnabled) {
+                      scanCooldown--;
+                      if (scanCooldown <= 0) {
+                          scanCooldown = 10;
+                          scanShulkers(mc);
+                      }
+                  }
+              }
+
+              // Команды: /esp - вкл/выкл, /esp menu - открыть меню цветов
+              @SubscribeEvent
+              public static void onRegisterClientCommands(RegisterClientCommandsEvent event) {
+                  event.getDispatcher().register(
+                          Commands.literal("esp")
+                                  .executes(ctx -> {
+                                      toggle();
+                                      return 1;
+                                  })
+                                  .then(Commands.literal("menu").executes(ctx -> {
+                                      openMenuRequested = true;
+                                      return 1;
+                                  })));
+              }
+
+              // Ищем шалкеры в загруженных чанках раз в полсекунды
+              private static void scanShulkers(Minecraft mc) {
+                  ClientLevel level = mc.level;
+                  if (level == null || mc.player == null) {
+                      return;
+                  }
+                  int radius = Math.min(mc.options.renderDistance().get(), 16);
+                  int centerX = mc.player.blockPosition().getX() >> 4;
+                  int centerZ = mc.player.blockPosition().getZ() >> 4;
+
+                  List<BlockPos> found = new ArrayList<>();
+                  for (int dx = -radius; dx <= radius; dx++) {
+                      for (int dz = -radius; dz <= radius; dz++) {
+                          ChunkAccess access = level.getChunk(centerX + dx, centerZ + dz, ChunkStatus.FULL, false);
+                          if (!(access instanceof LevelChunk chunk)) {
+                              continue;
+                          }
+                          for (BlockEntity be : chunk.getBlockEntities().values()) {
+                              if (be instanceof ShulkerBoxBlockEntity && !be.isRemoved()) {
+                                  found.add(be.getBlockPos());
+                              }
+                          }
+                      }
+                  }
+                  shulkers = found;
+              }
+
+              private static boolean initReflection() {
+                  if (reflectionBroken) {
+                      return false;
+                  }
+                  if (reflectionReady) {
+                      return true;
+                  }
+                  try {
+                      lerpStepsField = ObfuscationReflectionHelper.findField(LivingEntity.class, "lerpSteps");
+                      lerpXField = ObfuscationReflectionHelper.findField(LivingEntity.class, "lerpX");
+                      lerpYField = ObfuscationReflectionHelper.findField(LivingEntity.class, "lerpY");
+                      lerpZField = ObfuscationReflectionHelper.findField(LivingEntity.class, "lerpZ");
+                      lerpStepsField.setAccessible(true);
+                      lerpXField.setAccessible(true);
+                      lerpYField.setAccessible(true);
+                      lerpZField.setAccessible(true);
+                      reflectionReady = true;
+                  } catch (Throwable t) {
+                      reflectionBroken = true;
+                  }
+                  return reflectionReady;
+              }
+
+              /**
+               * Позиция игрока для рамки.
+               * Моды оптимизации (Entity Culling и подобные) перестают обновлять игроков за стенами:
+               * их отрисованная позиция замирает, хотя сервер продолжает присылать новые координаты.
+               * Если отрисованная позиция сильно отстала от присланной, берём присланную.
+               */
+              private static Vec3 trackedPosition(AbstractClientPlayer p, float partial) {
+                  Vec3 smooth = new Vec3(
+                          Mth.lerp(partial, p.xo, p.getX()),
+                          Mth.lerp(partial, p.yo, p.getY()),
+                          Mth.lerp(partial, p.zo, p.getZ()));
+                  if (!initReflection()) {
+                      return smooth;
+                  }
+                  try {
+                      if (lerpStepsField.getInt(p) > 0) {
+                          Vec3 target = new Vec3(lerpXField.getDouble(p), lerpYField.getDouble(p), lerpZField.getDouble(p));
+                          if (target.distanceToSqr(smooth) > STALE_DISTANCE_SQR) {
+                              return target;
+                          }
+                      }
+                  } catch (Throwable t) {
+                      reflectionBroken = true;
+                  }
+                  return smooth;
+              }
+
+              @SubscribeEvent
+              public static void onRenderLevel(RenderLevelStageEvent event) {
+                  if (!enabled || event.getStage() != RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
+                      return;
+                  }
+
+                  Minecraft mc = Minecraft.getInstance();
+                  if (mc.level == null || mc.player == null) {
+                      return;
+                  }
+
+                  Vec3 cam = event.getCamera().getPosition();
+                  float partial = event.getPartialTick();
+
+                  // Все рамки считаем относительно камеры
+                  List<Box> boxes = new ArrayList<>();
+
+                  if (EspConfig.playersEnabled) {
+                      for (AbstractClientPlayer p : mc.level.players()) {
+                          if (p == mc.player || !p.isAlive() || p.isSpectator()) {
+                              continue;
+                          }
+                          Vec3 pos = trackedPosition(p, partial);
+                          float x = (float) (pos.x - cam.x);
+                          float y = (float) (pos.y - cam.y);
+                          float z = (float) (pos.z - cam.z);
+                          float half = p.getBbWidth() / 2.0F;
+                          float height = p.getBbHeight();
+                          boxes.add(new Box(x - half, y, z - half, x + half, y + height, z + half,
+                                  EspConfig.colorForPlayer(p.getGameProfile().getName())));
+                      }
+                  }
+
+                  if (EspConfig.shulkersEnabled) {
+                      for (BlockPos bp : shulkers) {
+                          float x = (float) (bp.getX() - cam.x);
+                          float y = (float) (bp.getY() - cam.y);
+                          float z = (float) (bp.getZ() - cam.z);
+                          boxes.add(new Box(x, y, z, x + 1.0F, y + 1.0F, z + 1.0F, EspConfig.shulkerColor));
+                      }
+                  }
+
+                  if (boxes.isEmpty()) {
+                      return;
+                  }
+
+                  Matrix4f matrix = event.getPoseStack().last().pose();
+
+                  RenderSystem.disableDepthTest(); // рисуем поверх стен
+                  RenderSystem.enableBlend();
+                  RenderSystem.defaultBlendFunc();
+                  RenderSystem.disableCull();
+                  RenderSystem.setShader(GameRenderer::getPositionColorShader);
+                  RenderSystem.lineWidth(2.0F);
+
+                  Tesselator tesselator = Tesselator.getInstance();
+                  BufferBuilder buffer = tesselator.getBuilder();
+
+                  // Полупрозрачная заливка
+                  buffer.begin(VertexFormat.Mode.QUADS, DefaultVertexFormat.POSITION_COLOR);
+                  for (Box box : boxes) {
+                      fillBox(buffer, matrix, box, color(box.rgb(), FILL_ALPHA));
+                  }
+                  tesselator.end();
+
+                  // Контур
+                  buffer.begin(VertexFormat.Mode.DEBUG_LINES, DefaultVertexFormat.POSITION_COLOR);
+                  for (Box box : boxes) {
+                      edgeBox(buffer, matrix, box, color(box.rgb(), 1.0F));
+                  }
+                  tesselator.end();
+
+                  RenderSystem.lineWidth(1.0F);
+                  RenderSystem.enableCull();
+                  RenderSystem.enableDepthTest();
+                  RenderSystem.disableBlend();
+              }
+
+              private static float[] color(int rgb, float alpha) {
+                  return new float[]{
+                          ((rgb >> 16) & 0xFF) / 255.0F,
+                          ((rgb >> 8) & 0xFF) / 255.0F,
+                          (rgb & 0xFF) / 255.0F,
+                          alpha
+                  };
+              }
+
+              private static void vtx(BufferBuilder buf, Matrix4f m, float x, float y, float z, float[] c) {
+                  buf.vertex(m, x, y, z).color(c[0], c[1], c[2], c[3]).endVertex();
+              }
+
+              private static void quad(BufferBuilder buf, Matrix4f m, float[] c,
+                                       float x1, float y1, float z1,
+                                       float x2, float y2, float z2,
+                                       float x3, float y3, float z3,
+                                       float x4, float y4, float z4) {
+                  vtx(buf, m, x1, y1, z1, c);
+                  vtx(buf, m, x2, y2, z2, c);
+                  vtx(buf, m, x3, y3, z3, c);
+                  vtx(buf, m, x4, y4, z4, c);
+              }
+
+              private static void line(BufferBuilder buf, Matrix4f m, float[] c,
+                                       float x1, float y1, float z1,
+                                       float x2, float y2, float z2) {
+                  vtx(buf, m, x1, y1, z1, c);
+                  vtx(buf, m, x2, y2, z2, c);
+              }
+
+              private static void fillBox(BufferBuilder buf, Matrix4f m, Box box, float[] c) {
+                  float x0 = box.x0(), y0 = box.y0(), z0 = box.z0(), x1 = box.x1(), y1 = box.y1(), z1 = box.z1();
+                  quad(buf, m, c, x0, y0, z0, x1, y0, z0, x1, y0, z1, x0, y0, z1);
+                  quad(buf, m, c, x0, y1, z0, x0, y1, z1, x1, y1, z1, x1, y1, z0);
+                  quad(buf, m, c, x0, y0, z0, x0, y1, z0, x1, y1, z0, x1, y0, z0);
+                  quad(buf, m, c, x0, y0, z1, x1, y0, z1, x1, y1, z1, x0, y1, z1);
+                  quad(buf, m, c, x0, y0, z0, x0, y0, z1, x0, y1, z1, x0, y1, z0);
+                  quad(buf, m, c, x1, y0, z0, x1, y1, z0, x1, y1, z1, x1, y0, z1);
+              }
+
+              private static void edgeBox(BufferBuilder buf, Matrix4f m, Box box, float[] c) {
+                  float x0 = box.x0(), y0 = box.y0(), z0 = box.z0(), x1 = box.x1(), y1 = box.y1(), z1 = box.z1();
+                  line(buf, m, c, x0, y0, z0, x1, y0, z0);
+                  line(buf, m, c, x1, y0, z0, x1, y0, z1);
+                  line(buf, m, c, x1, y0, z1, x0, y0, z1);
+                  line(buf, m, c, x0, y0, z1, x0, y0, z0);
+                  line(buf, m, c, x0, y1, z0, x1, y1, z0);
+                  line(buf, m, c, x1, y1, z0, x1, y1, z1);
+                  line(buf, m, c, x1, y1, z1, x0, y1, z1);
+                  line(buf, m, c, x0, y1, z1, x0, y1, z0);
+                  line(buf, m, c, x0, y0, z0, x0, y1, z0);
+                  line(buf, m, c, x1, y0, z0, x1, y1, z0);
+                  line(buf, m, c, x1, y0, z1, x1, y1, z1);
+                  line(buf, m, c, x0, y0, z1, x0, y1, z1);
+              }
+          }
+          EOF
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.1.1
+
+      - name: Build
+        run: gradle build --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playeresp-forge-1.20.1
+          path: build/libs/*.jar
+          
