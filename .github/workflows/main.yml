@@ -508,7 +508,47 @@ jobs:
                           }
                           graphics.fill(left, y, left + 8, y + 8, 0xFF000000 | entry.getValue());
                           graphics.drawString(this.font, entry.getKey(), left + 12, y, 0xFFFFFF);
-                                    cat > src/main/java/com/example/playeresp/EspClient.java <<'EOF'
+                          y += 12;
+                          shown++;
+                      }
+                      }
+                  }
+
+              private static class ColorSlider extends AbstractSliderButton {
+                  private final String label;
+                  private final Runnable sync;
+
+                  private ColorSlider(int x, int y, int width, String label, int value, Runnable sync) {
+                      super(x, y, width, 20, Component.literal(label), value / 255.0D);
+                      this.label = label;
+                      this.sync = sync;
+                      updateMessage();
+                  }
+
+                  private void set(int value) {
+                      this.value = value / 255.0D;
+                      updateMessage();
+                  }
+
+                  private int get() {
+                      return (int) Math.round(this.value * 255.0D);
+                  }
+
+                  @Override
+                  protected void updateMessage() {
+                      int value = get();
+                      setMessage(Component.literal(label + ": " + value));
+                  }
+
+                  @Override
+                  protected void applyValue() {
+                      sync.run();
+                  }
+              }
+          }
+          EOF
+
+          cat > src/main/java/com/example/playeresp/EspClient.java <<'EOF'
           package com.example.playeresp;
 
           import com.mojang.blaze3d.platform.InputConstants;
